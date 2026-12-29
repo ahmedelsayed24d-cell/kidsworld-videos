@@ -1,0 +1,86 @@
+name: Publish videos to YouTube
+
+on:
+  workflow_dispatch:
+    inputs:
+      privacy_status:
+        description: YouTube privacy status
+        required: true
+        default: unlisted
+        type: choice
+        options:
+          - unlisted
+          - private
+          - public
+      dry_run:
+        description: Validate metadata without uploading
+        required: false
+        default: false
+        type: boolean
+      counting_long_url:
+        description: Optional YouTube URL for counting-1-10 (used in counting-1-5-short)
+        required: false
+        default: ""
+        type: string
+  push:
+    branches:
+      - main
+    paths:
+      - "videos/**"
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check secrets availability
+        id: secrets
+        env:
+          CID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          CSEC: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          RTOK: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+        run: |
+          if [ -n "$CID" ] && [ -n "$CSEC" ] && [ -n "$RTOK" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Dry-run validation (secrets missing or dry_run requested)
+        if: steps.secrets.outputs.ready == 'false' || github.event.inputs.dry_run == 'true'
+        run: |
+          python3 scripts/upload_youtube.py --dry-run --privacy "${{ github.event.inputs.privacy_status || 'unlisted' }}"
+          if [ "${{ steps.secrets.outputs.ready }}" = "false" ]; then
+            echo "::notice::Skipping real upload because YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET, and YOUTUBE_REFRESH_TOKEN are not configured yet."
+          fi
+
+      - name: Upload pending videos to YouTube
+        if: steps.secrets.outputs.ready == 'true' && github.event.inputs.dry_run != 'true'
+        env:
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          YOUTUBE_PRIVACY_STATUS: ${{ github.event.inputs.privacy_status || 'unlisted' }}
+          COUNTING_LONG_URL: ${{ github.event.inputs.counting_long_url || '' }}
+        run: python3 scripts/upload_youtube.py
+
+      - name: Commit published.json state
+        if: steps.secrets.outputs.ready == 'true' && github.event.inputs.dry_run != 'true'
+        run: |
+          if [ -f published.json ] && [ -n "$(git status --porcelain published.json)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add published.json
+            git commit -m "chore: update published.json after YouTube upload"
+            git push
+          fi
